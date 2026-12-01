@@ -77,8 +77,8 @@ $conptyVersion = Get-CacheValue $build 'TMUX_WIN32_CONPTY_VERSION'
 $minBuild = Get-CacheValue $build 'TMUX_WIN32_MIN_BUILD'
 $compiler = [regex]::Match((Get-Content -Raw (Get-ChildItem (Join-Path $build 'CMakeFiles') -Recurse -Filter CMakeCCompiler.cmake | Select-Object -First 1).FullName),
     'set\(CMAKE_C_COMPILER_VERSION "([^"]+)"\)').Groups[1].Value
-$tmuxVersion = [regex]::Match((Get-Content -Raw 'cmake/Version.cmake'), 'set\(TMUX_VERSION "([^"]+)"\)').Groups[1].Value
-$protocol = [regex]::Match((Get-Content -Raw 'tmux-protocol.h'), '#define\s+PROTOCOL_VERSION\s+(\d+)').Groups[1].Value
+$tmuxVersion = [regex]::Match((Get-Content -Raw 'src/cmake/Version.cmake'), 'set\(TMUX_VERSION "([^"]+)"\)').Groups[1].Value
+$protocol = [regex]::Match((Get-Content -Raw 'src/tmux-protocol.h'), '#define\s+PROTOCOL_VERSION\s+(\d+)').Groups[1].Value
 
 # THIRD-PARTY.txt: the libraries linked in (their licence files as vcpkg
 # installed them), the ConPTY package, and every distinct licence notice in

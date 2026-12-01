@@ -74,9 +74,9 @@ and the files' properties (Details) show which release you have.
 
 — : not documented by the project. Corrections are welcome as issues.
 
-New to it? [TUTORIAL.md](TUTORIAL.md) walks through a first session, configuration, SSH and
+New to it? [TUTORIAL.md](docs/TUTORIAL.md) walks through a first session, configuration, SSH and
 `tmux -H`, `wtmux-service`, `tmux://` and sharing a session with another user. Windows issues
-go here; tmux itself is [upstream](https://github.com/tmux/tmux) and documented in `tmux.1`.
+go here; tmux itself is [upstream](https://github.com/tmux/tmux) and documented in its [manual](https://man.openbsd.org/tmux.1).
 
 ## Requirements
 
@@ -444,11 +444,13 @@ PowerShell prompt hook for `pane_current_path`:
 
 | Path | Contents |
 |---|---|
-| `win32/` | The Windows layer of `tmux.exe`: IPC, processes and Job Objects, ConPTY panes, console client, signals, built-in terminal description, CRT and UTF-8 compatibility, manifest. `win32/win32-main.c` is the entry point. `win32/include/` holds empty stand-ins for POSIX headers. `win32/service/` is `wtmux-service.exe`. |
-| `platform/` | A small library: pty abstraction, Windows argv and shell quoting, discovery framing. |
-| `compat/regex/` | OpenBSD's POSIX regular expressions (`regex.h`), which Windows lacks, adapted as the other OpenBSD sources in `compat/`. |
-| `cmake/` | The Windows build: `Windows.cmake` (the `tmux` target, its options and the ConPTY package), `Sources.cmake` (tmux's source list) and `Version.cmake` (tmux's version). |
-| `vcpkg.json` | The Windows build's libevent and utf8proc, for vcpkg. |
+| `src/` | tmux's own C sources, with the Windows build's `CMakeLists.txt`. |
+| `src/win32/` | The Windows layer of `tmux.exe`: IPC, processes and Job Objects, ConPTY panes, console client, signals, built-in terminal description, CRT and UTF-8 compatibility, manifest. `src/win32/win32-main.c` is the entry point. `src/win32/include/` holds empty stand-ins for POSIX headers. `src/win32/service/` is `wtmux-service.exe`. |
+| `src/platform/` | A small library: pty abstraction, Windows argv and shell quoting, discovery framing. |
+| `src/compat/` | OpenBSD sources tmux uses, including the POSIX regular expressions (`src/compat/regex/`, `regex.h`), which Windows lacks. |
+| `src/cmake/` | The Windows build: `Windows.cmake` (the `tmux` target, its options and the ConPTY package), `Sources.cmake` (tmux's source list) and `Version.cmake` (tmux's version). |
+| `docs/` | The tutorial, an example `tmux.conf` and the screenshots. |
+| `CMakeLists.txt`, `CMakePresets.json`, `vcpkg.json` | The build's entry point, its presets, and libevent and utf8proc for vcpkg. |
 
 ## About this tree
 
