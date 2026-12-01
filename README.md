@@ -1,6 +1,6 @@
 # wtmux
 
-*wtmux - tmux for Windows by Elias Bachaalany.*
+*wtmux - tmux for Windows, ported by Elias Bachaalany.*
 
 **tmux, native on Windows.** The real tmux: its own C sources, built with MSVC. No Cygwin,
 MSYS or WSL. One self-contained `tmux.exe` for Windows 10 1809 and later, on x64, x86 and
