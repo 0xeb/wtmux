@@ -1,4 +1,4 @@
-/* $OpenBSD: session.c,v 1.110 2026/11/21 12:52:38 nicm Exp $ */
+/* $OpenBSD: session.c,v 1.112 2026/12/07 11:17:14 nicm Exp $ */
 
 /*
  * Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -223,6 +223,7 @@ session_destroy(struct session *s, int notify, const char *from)
 
 	free((void *)s->cwd);
 
+	options_free_monitors(s->options);
 	session_remove_ref(s, __func__);
 }
 
@@ -516,6 +517,7 @@ session_set_current(struct session *s, struct winlink *wl)
 	winlink_stack_remove(&s->lastw, wl);
 	winlink_stack_push(&s->lastw, s->curw);
 	s->curw = wl;
+	wl->window->flags |= WINDOW_UPDATEPOINTER;
 	if (options_get_number(global_options, "focus-events")) {
 		if (old != NULL)
 			window_update_focus(old->window);

@@ -1,4 +1,4 @@
-/* $OpenBSD: screen-write.c,v 1.325 2026/11/28 17:37:24 nicm Exp $ */
+/* $OpenBSD: screen-write.c,v 1.330 2026/12/10 11:59:09 nicm Exp $ */
 
 /*
  * Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -591,22 +591,22 @@ screen_write_strlen(const char *fmt, ...)
 	va_list			ap;
 	char		       *msg;
 	struct utf8_data	ud;
-	u_char		       *ptr;
-	size_t			left, size = 0;
+	const char	       *ptr, *end;
+	u_char			ch;
+	size_t			size = 0;
 	enum utf8_state		more;
 
 	va_start(ap, fmt);
 	xvasprintf(&msg, fmt, ap);
 	va_end(ap);
 
+	end = msg + strlen(msg);
 	ptr = msg;
-	while (*ptr != '\0') {
-		if (*ptr > 0x7f && utf8_open(&ud, *ptr) == UTF8_MORE) {
-			ptr++;
-
-			left = strlen(ptr);
-			if (left < (size_t)ud.size - 1)
+	while ((ch = *ptr) != '\0') {
+		if (ch > 0x7f && utf8_open(&ud, ch) == UTF8_MORE) {
+			if (end - ptr < ud.size)
 				break;
+			ptr++;
 			while ((more = utf8_append(&ud, *ptr)) == UTF8_MORE)
 				ptr++;
 			ptr++;
@@ -614,7 +614,7 @@ screen_write_strlen(const char *fmt, ...)
 			if (more == UTF8_DONE)
 				size += ud.width;
 		} else {
-			if (*ptr == '\t' || (*ptr > 0x1f && *ptr < 0x7f))
+			if (ch == '\t' || (ch > 0x1f && ch < 0x7f))
 				size++;
 			ptr++;
 		}
@@ -745,21 +745,21 @@ screen_write_vnputs(struct screen_write_ctx *ctx, ssize_t maxlen,
 	struct grid_cell	gc;
 	struct utf8_data       *ud = &gc.data;
 	char		       *msg;
-	u_char		       *ptr;
-	size_t			left, size = 0;
+	const char	       *ptr, *end;
+	u_char			ch;
+	size_t			size = 0;
 	enum utf8_state		more;
 
 	memcpy(&gc, gcp, sizeof gc);
 	xvasprintf(&msg, fmt, ap);
 
+	end = msg + strlen(msg);
 	ptr = msg;
-	while (*ptr != '\0') {
-		if (*ptr > 0x7f && utf8_open(ud, *ptr) == UTF8_MORE) {
-			ptr++;
-
-			left = strlen(ptr);
-			if (left < (size_t)ud->size - 1)
+	while ((ch = *ptr) != '\0') {
+		if (ch > 0x7f && utf8_open(ud, ch) == UTF8_MORE) {
+			if (end - ptr < ud->size)
 				break;
+			ptr++;
 			while ((more = utf8_append(ud, *ptr)) == UTF8_MORE)
 				ptr++;
 			ptr++;
@@ -779,14 +779,14 @@ screen_write_vnputs(struct screen_write_ctx *ctx, ssize_t maxlen,
 			if (maxlen > 0 && size + 1 > (size_t)maxlen)
 				break;
 
-			if (*ptr == '\001')
+			if (ch == '\001')
 				gc.attr ^= GRID_ATTR_CHARSET;
-			else if (*ptr == '\n') {
+			else if (ch == '\n') {
 				screen_write_linefeed(ctx, 0, 8);
 				screen_write_carriagereturn(ctx);
-			} else if (*ptr == '\t' || (*ptr > 0x1f && *ptr < 0x7f)) {
+			} else if (ch == '\t' || (ch > 0x1f && ch < 0x7f)) {
 				size++;
-				screen_write_putc(ctx, &gc, *ptr);
+				screen_write_putc(ctx, &gc, ch);
 			}
 			ptr++;
 		}
@@ -894,6 +894,18 @@ static void
 screen_write_box_border_set(enum box_lines lines, int cell_type,
     struct grid_cell *gc)
 {
+	if (utf8_ambiguous_is_wide()) {
+		switch (lines) {
+		case BOX_LINES_DOUBLE:
+		case BOX_LINES_HEAVY:
+		case BOX_LINES_ROUNDED:
+			lines = BOX_LINES_DEFAULT;
+			break;
+		default:
+			break;
+		}
+	}
+
 	switch (lines) {
 	case BOX_LINES_NONE:
 		break;
@@ -1468,7 +1480,9 @@ screen_write_flush_pending(struct window_pane *wp)
 	}
 #endif
 
-	if (s->write_start != s->write_end || s->scroll_lines != 0) {
+	if (wp->screen != &wp->base)
+		screen_write_clear_pending(wp);
+ 	else if (s->write_start != s->write_end || s->scroll_lines != 0) {
 		screen_write_start_pane(&ctx, wp, s);
 		ctx.flags |= SCREEN_WRITE_PENDING;
 		screen_write_stop(&ctx);

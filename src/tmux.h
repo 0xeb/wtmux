@@ -1,4 +1,4 @@
-/* $OpenBSD: tmux.h,v 1.1511 2026/11/30 07:35:19 nicm Exp $ */
+/* $OpenBSD: tmux.h,v 1.1525 2026/12/10 12:13:43 nicm Exp $ */
 
 /*
  * Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -70,7 +70,6 @@ struct screen_write_citem;
 struct screen_write_cline;
 struct screen_write_ctx;
 struct session;
-
 struct tty_ctx;
 struct tty_code;
 struct tty_key;
@@ -97,6 +96,9 @@ struct winlink;
 #ifndef TMUX_MOUSE
 #define TMUX_MOUSE 0
 #endif
+
+/* Is this an absolute path? */
+#define PATH_IS_ABSOLUTE(path) path_is_absolute(path)
 
 /* Minimum and maximum layout cell size, NOT including border lines. */
 #define PANE_MINIMUM 1
@@ -716,6 +718,7 @@ enum tty_code_code {
 	TTYC_SMULX,
 	TTYC_SMXX,
 	TTYC_SPB,
+	TTYC_SPT,
 	TTYC_SXL,
 	TTYC_SS,
 	TTYC_SWD,
@@ -768,6 +771,13 @@ enum tty_code_code {
 #define MOUSE_PARAM_UTF8_MAX 0x7ff
 #define MOUSE_PARAM_BTN_OFF 0x20
 #define MOUSE_PARAM_POS_OFF 0x21
+
+/* An inclusive range of Unicode codepoints. */
+struct utf8_range {
+	int	first;
+	int	last;
+};
+#define UTF8_IN_RANGES(wc, table) utf8_in_ranges((wc), (table), nitems(table))
 
 /* A single UTF-8 character. */
 typedef u_int utf8_char;
@@ -890,6 +900,7 @@ struct colour_palette {
 #define GRID_LINE_END_OUTPUT 0x80
 #define GRID_LINE_HYPERLINK 0x100
 #define GRID_LINE_END_OUTPUT_STATUS 0x200
+#define GRID_LINE_NEEDS_COMPACT 0x400
 
 /* All OSC 133 flags. */
 #define GRID_LINE_OSC133_FLAGS	  \
@@ -1590,6 +1601,7 @@ struct window {
 #define WINDOW_ZOOMED 0x8
 #define WINDOW_WASZOOMED 0x10
 #define WINDOW_RESIZE 0x20
+#define WINDOW_UPDATEPOINTER 0x40
 #define WINDOW_ALERTFLAGS (WINDOW_BELL|WINDOW_ACTIVITY|WINDOW_SILENCE)
 
 	int			 alerts_queued;
@@ -1894,7 +1906,6 @@ struct tty {
 
 	u_int		 sx;
 	u_int		 sy;
-        /* Cell size in pixels. */
 	u_int		 xpixel;
 	u_int		 ypixel;
 
@@ -1903,8 +1914,6 @@ struct tty {
 	enum screen_cursor_style cstyle;
 	int		 ccolour;
 
-        /* Properties of the area being drawn on. */
-        /* When true, the drawing area is bigger than the terminal. */
 	int		 oflag;
 	u_int		 oox;
 	u_int		 ooy;
@@ -1972,6 +1981,7 @@ struct tty {
 	u_int		 mouse_last_x;
 	u_int		 mouse_last_y;
 	u_int		 mouse_last_b;
+	int		 mouse_last_modifiers; /* -1 if position is unknown */
 	int		 mouse_drag_flag;
 	int		 mouse_drag_status;
 	enum key_code_mouse_location mouse_drag_location;
@@ -1980,6 +1990,7 @@ struct tty {
 	int		 mouse_scrolling_flag;
 	int		 mouse_slider_mpos;
 	int              mouse_last_pane;
+	char		*pointer;
 	void		(*mouse_drag_update)(struct client *,
 			    struct mouse_event *);
 	void		(*mouse_drag_release)(struct client *,
@@ -2030,7 +2041,6 @@ struct tty_ctx {
 			const char	*data;
 			size_t		 size;
 		} sel;
-
 	};
 
 	/*
@@ -2144,7 +2154,6 @@ struct cmd_find_state {
 /* List of commands. */
 struct cmd_list {
 	int		 references;
-	u_int		 group;
 	struct cmds	*list;
 };
 
@@ -2153,8 +2162,11 @@ enum cmd_retval {
 	CMD_RETURN_ERROR = -1,
 	CMD_RETURN_NORMAL = 0,
 	CMD_RETURN_WAIT,
+	CMD_RETURN_WAIT_DEFER,
 	CMD_RETURN_STOP
 };
+#define CMD_RETURN_IS_WAIT(r) \
+	((r) == CMD_RETURN_WAIT || (r) == CMD_RETURN_WAIT_DEFER)
 
 /* Command parse result. */
 enum cmd_parse_status {
@@ -2172,7 +2184,7 @@ struct cmd_parse_input {
 #define CMD_PARSE_PARSEONLY 0x2
 #define CMD_PARSE_NOALIAS 0x4
 #define CMD_PARSE_VERBOSE 0x8
-#define CMD_PARSE_ONEGROUP 0x10
+#define CMD_PARSE_ONESEQUENCE 0x10
 
 	const char		*file;
 	u_int			 line;
@@ -2329,6 +2341,7 @@ typedef void (*prompt_free_cb)(void *);
 
 /* Prompt create data. */
 struct prompt_create_data {
+	struct client		*c;
 	struct cmd_find_state	*fs;
 	const char		*prompt;
 	const char		*input;
@@ -2346,6 +2359,7 @@ struct prompt_create_data {
 	int			 cmode;
 	int			 command_cmode;
 	const char		*message_format;
+	const char		*completion_format;
 	int			 keys;
 	const char		*word_separators;
 
@@ -2984,6 +2998,7 @@ const char	*options_name(struct options_entry *);
 struct options	*options_owner(struct options_entry *);
 void		*options_get_monitor_data(struct options_entry *);
 void		 options_set_monitor_data(struct options_entry *, void *);
+void		 options_free_monitors(struct options *);
 void		 options_hook_fired(struct options_entry *);
 u_int		 options_get_fire_count(struct options_entry *);
 time_t		 options_get_fire_time(struct options_entry *);
@@ -3034,7 +3049,7 @@ int		 options_from_string(struct options *,
 		     const char *, int, char **);
 int	 	 options_find_choice(const struct options_table_entry *,
 		     const char *, char **);
-void		 options_push_changes(const char *);
+void		 options_push_changes(struct options *, const char *);
 int		 options_remove_or_default(struct options_entry *, const char *,
 		     char **);
 
@@ -3129,6 +3144,8 @@ void	tty_repeat_requests(struct tty *, int);
 void	tty_stop_tty(struct tty *);
 void	tty_set_title(struct tty *, const char *);
 void	tty_set_path(struct tty *, const char *);
+void	tty_set_pointer(struct tty *, const char *);
+void	tty_reset_pointer(struct tty *);
 void	tty_set_progress_bar(struct tty *, struct progress_bar *);
 void	tty_set_program_status(struct tty *, const struct window_pane *);
 void	tty_default_attributes(struct tty *, u_int,
@@ -3305,7 +3322,8 @@ char		*cmd_stringify_argv(int, char **);
 char		*cmd_get_alias(const char *);
 const struct cmd_entry *cmd_get_entry(struct cmd *);
 struct args	*cmd_get_args(struct cmd *);
-u_int		 cmd_get_group(struct cmd *);
+#define CMD_STARTSEQUENCE 0x1
+int		 cmd_get_flags(struct cmd *);
 void		 cmd_get_source(struct cmd *, const char **, u_int *);
 int		 cmd_get_parse_flags(struct cmd *);
 struct cmd	*cmd_parse(struct args_value *, u_int, const char *, u_int, int,
@@ -3320,7 +3338,7 @@ void		 cmd_list_append_all(struct cmd_list *, struct cmd_list *);
 void		 cmd_list_move(struct cmd_list *, struct cmd_list *);
 void		 cmd_list_free(struct cmd_list *);
 #define CMD_LIST_PRINT_ESCAPED 0x1
-#define CMD_LIST_PRINT_NO_GROUPS 0x2
+#define CMD_LIST_PRINT_ONESEQUENCE 0x2
 char		*cmd_list_print(const struct cmd_list *, int);
 struct cmd	*cmd_list_first(struct cmd_list *);
 struct cmd	*cmd_list_next(struct cmd *);
@@ -3341,12 +3359,10 @@ enum cmd_retval	 cmd_attach_session(struct cmdq_item *, const char *, int, int,
 struct cmd_parse_result *cmd_parse_from_file(FILE *, struct cmd_parse_input *);
 struct cmd_parse_result *cmd_parse_from_string(const char *,
 		     struct cmd_parse_input *);
-enum cmd_parse_status cmd_parse_and_insert(const char *,
-		     struct cmd_parse_input *, struct cmdq_item *,
-		     struct cmdq_state *, char **);
-enum cmd_parse_status cmd_parse_and_append(const char *,
-		     struct cmd_parse_input *, struct client *,
-		     struct cmdq_state *, char **);
+struct cmdq_item *cmd_parse_and_insert(const char *, struct cmd_parse_input *,
+		     struct cmdq_item *, struct cmdq_state *, char **);
+struct cmdq_item *cmd_parse_and_append(const char *, struct cmd_parse_input *,
+		     struct client *, struct cmdq_state *, char **);
 struct cmd_parse_result *cmd_parse_from_buffer(const void *, size_t,
 		     struct cmd_parse_input *);
 struct cmd_parse_result *cmd_parse_from_arguments(struct args_value *, u_int,
@@ -3425,7 +3441,7 @@ key_code	 key_string_lookup_string(const char *);
 const char	*key_string_lookup_key(key_code, int);
 
 /* alerts.c */
-void	alerts_reset_all(void);
+void	alerts_reset(struct window *);
 void	alerts_queue(struct window *, int);
 void	alerts_check_session(struct session *);
 
@@ -3664,7 +3680,6 @@ bitstr_t	*fuzzy_match(const char *, const char *, u_int, u_int *);
 
 /* grid.c */
 extern const struct grid_cell grid_default_cell;
-void	 grid_check_is_clear(struct grid *);
 void	 grid_empty_line(struct grid *, u_int, u_int);
 void	 grid_set_tab(struct grid_cell *, u_int);
 int	 grid_cells_equal(const struct grid_cell *, const struct grid_cell *);
@@ -3868,7 +3883,8 @@ void	 screen_set_progress_bar(struct screen *, enum progress_bar_state, int);
 void	 screen_resize(struct screen *, u_int, u_int, int);
 void	 screen_resize_cursor(struct screen *, u_int, u_int, int, int, int);
 void	 screen_set_selection(struct screen *, u_int, u_int, u_int, u_int,
-	     u_int, u_int, int, struct grid_cell *);
+	     u_int, int, struct grid_cell *);
+void	 screen_set_selection_offset(struct screen *, u_int, u_int);
 void	 screen_clear_selection(struct screen *);
 void	 screen_hide_selection(struct screen *);
 int	 screen_check_selection(struct screen *, u_int, u_int);
@@ -4180,8 +4196,9 @@ void	 mode_tree_set_prompt(struct mode_tree_data *, struct client *,
 	     mode_tree_prompt_input_cb, prompt_free_cb, void *);
 void	 mode_tree_clear_prompt(struct mode_tree_data *);
 int	 mode_tree_has_prompt(struct mode_tree_data *);
-void	 mode_tree_run_command(struct client *, struct cmd_find_state *,
-	     const char *, const char *);
+struct cmdq_item *mode_tree_run_command(struct client *,
+	     struct cmd_find_state *, const char *, const char *,
+	     struct cmdq_item *);
 
 /* window-buffer.c */
 extern const struct window_mode window_buffer_mode;
@@ -4315,6 +4332,7 @@ void		 session_theme_changed(struct session *);
 void		 session_update_history(struct session *);
 
 /* utf8.c */
+int		 utf8_in_ranges(int, const struct utf8_range *, u_int);
 enum utf8_state	 utf8_towc(const struct utf8_data *, int *);
 enum utf8_state	 utf8_fromwc(int wc, struct utf8_data *);
 int		 utf8_has_whitespace(const struct utf8_data *);
@@ -4329,11 +4347,13 @@ void		 utf8_copy(struct utf8_data *, const struct utf8_data *);
 enum utf8_state	 utf8_open(struct utf8_data *, u_char);
 enum utf8_state	 utf8_append(struct utf8_data *, u_char);
 int		 utf8_isvalid(const char *);
+int		 utf8_ambiguous_is_wide(void);
 size_t		 utf8_strvis(char *, const char *, size_t, int);
 size_t		 utf8_stravis(char **, const char *, int);
 size_t		 utf8_stravisx(char **, const char *, size_t, int);
 char		*utf8_sanitize(const char *);
 size_t		 utf8_strlen(const struct utf8_data *);
+size_t		 utf8_cellwidth(const struct utf8_data *, ssize_t, u_int *);
 u_int		 utf8_strwidth(const struct utf8_data *, ssize_t);
 struct utf8_data *utf8_fromcstr(const char *);
 char		*utf8_tocstr(struct utf8_data *);

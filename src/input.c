@@ -1,4 +1,4 @@
-/* $OpenBSD: input.c,v 1.296 2026/11/26 19:54:42 nicm Exp $ */
+/* $OpenBSD: input.c,v 1.299 2026/12/09 08:55:02 nicm Exp $ */
 
 /*
  * Copyright (c) 2007 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -3983,7 +3983,7 @@ input_reply_clipboard(struct bufferevent *bev, const char *buf, size_t len,
 void
 input_set_buffer_size(size_t buffer_size)
 {
-	log_debug("%s: %lu -> %lu", __func__, input_buffer_size, buffer_size);
+	log_debug("%s: %zu -> %zu", __func__, input_buffer_size, buffer_size);
 	input_buffer_size = buffer_size;
 }
 
@@ -4122,7 +4122,7 @@ input_request_clipboard_reply(struct input_request *ir, void *data)
 	state = options_get_number(global_options, "get-clipboard");
 	if (state == 0 || state == 1)
 		return;
-	if (state == 3) {
+	if (state == 3 && cd->len != 0) {
 		copy = xmalloc(cd->len);
 		memcpy(copy, cd->buf, cd->len);
 		paste_add(NULL, copy, cd->len);
