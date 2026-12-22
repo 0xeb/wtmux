@@ -175,6 +175,49 @@ win32_pane_report_cwd(struct window_pane *wp, const char *value, int is_uri)
 	return (1);
 }
 
+static void
+win32_pane_tree_callback(__unused evutil_socket_t fd, __unused short events,
+    __unused void *arg)
+{
+	struct window_pane	*wp;
+	uintptr_t		*keys, key;
+	size_t			 n, i;
+
+	n = win32_pty_tree_take(&keys);
+	RB_FOREACH(wp, window_pane_tree, &all_window_panes) {
+		if (wp->win32_pty == NULL ||
+		    (key = win32_pty_tree_key(wp->win32_pty)) == 0)
+			continue;
+		for (i = 0; i < n; i++) {
+			if (keys[i] == key) {
+				log_debug("%s: %%%u process tree changed",
+				    __func__, wp->id);
+				wp->flags |= PANE_CHANGED;
+				break;
+			}
+		}
+	}
+	free(keys);
+}
+
+void
+win32_watch_pane_trees(void)
+{
+	static struct event	ev;
+	static int		started;
+	int			fd;
+
+	if (started)
+		return;
+	started = 1;
+	if ((fd = win32_pty_tree_start()) == -1) {
+		log_debug("%s: unavailable", __func__);
+		return;
+	}
+	event_set(&ev, fd, EV_READ|EV_PERSIST, win32_pane_tree_callback, NULL);
+	event_add(&ev, NULL);
+}
+
 struct event_base *
 osdep_event_init(void)
 {

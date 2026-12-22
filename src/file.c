@@ -1,4 +1,4 @@
-/* $OpenBSD: file.c,v 1.25 2026/12/10 07:58:20 nicm Exp $ */
+/* $OpenBSD: file.c,v 1.26 2026/12/14 13:47:50 nicm Exp $ */
 
 /*
  * Copyright (c) 2019 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -588,8 +588,11 @@ file_write_error_callback(__unused struct bufferevent *bev, short what,
 
 	if (cf->closed)
 		file_write_finished(cf);
-	else if (cf->cb != NULL)
-		cf->cb(NULL, NULL, 0, -1, NULL, cf->data);
+	else if (cf->cb != NULL) {
+		if (cf->stream != 1)
+			error = 0;
+		cf->cb(NULL, NULL, error, -1, NULL, cf->data);
+	}
 }
 
 /* Client file write callback. */
@@ -604,6 +607,35 @@ file_write_callback(__unused struct bufferevent *bev, void *arg)
 		file_write_finished(cf);
 	else if (cf->cb != NULL)
 		cf->cb(NULL, NULL, 0, -1, NULL, cf->data);
+}
+
+static void
+file_write_direct(struct client_file *cf, const void *data, size_t size)
+{
+	int	error;
+
+	errno = 0;
+	if (_write(cf->fd, data, (unsigned int)size) == (int)size)
+		return;
+	error = errno;
+	if (error == 0)
+		error = EIO;
+	if (_doserrno == ERROR_NO_DATA || _doserrno == ERROR_BROKEN_PIPE)
+		error = EPIPE;
+
+	log_debug("write error file %d", cf->stream);
+	cf->error = error;
+
+	file_close(cf->fd);
+	cf->fd = -1;
+
+	if (cf->closed)
+		file_write_finished(cf);
+	else if (cf->cb != NULL) {
+		if (cf->stream != 1)
+			error = 0;
+		cf->cb(NULL, NULL, error, -1, NULL, cf->data);
+	}
 }
 
 /* Handle a file write open message (client). */
@@ -697,7 +729,7 @@ file_write_data(struct client_files *files, struct imsg *imsg)
 	if (cf->event != NULL)
 		bufferevent_write(cf->event, msg + 1, size);
 	else if (cf->fd != -1) {
-		_write(cf->fd, msg + 1, (unsigned int)size);
+		file_write_direct(cf, msg + 1, size);
 	}
 }
 

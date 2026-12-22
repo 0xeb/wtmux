@@ -1,4 +1,4 @@
-/* $OpenBSD: cmd-swap-pane.c,v 1.57 2026/10/09 13:12:14 nicm Exp $ */
+/* $OpenBSD: cmd-swap-pane.c,v 1.61 2026/12/21 08:17:29 nicm Exp $ */
 
 /*
  * Copyright (c) 2009 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -57,6 +57,14 @@ cmd_swap_pane_prev_tiled_pane(struct window_pane *wp)
 	while (wp != NULL && !layout_cell_is_tiled(wp->layout_cell))
 		wp = TAILQ_PREV(wp, window_panes, entry);
 	return (wp);
+}
+
+static void
+cmd_swap_pane_set_active(struct window *w, struct window_pane *wp,
+    struct window_pane *gone)
+{
+	window_set_active_pane(w, wp, 1);
+	window_pane_stack_remove(&w->last_panes, gone);
 }
 
 static enum cmd_retval
@@ -162,23 +170,36 @@ cmd_swap_pane_exec(struct cmd *self, struct cmdq_item *item)
 	dst_wp->xoff = xoff; dst_wp->yoff = yoff;
 	window_pane_resize(dst_wp, sx, sy);
 
+	/* Keep always-on-top panes above ordinary floating panes. */
+	if ((src_wp->flags ^ dst_wp->flags) & PANE_ALWAYSONTOP) {
+		window_fix_pane_zindex(src_w);
+		if (src_w != dst_w)
+			window_fix_pane_zindex(dst_w);
+	}
+
+	if (src_w != dst_w) {
+		window_pane_stack_remove(&src_w->last_panes, src_wp);
+		window_pane_stack_remove(&dst_w->last_panes, dst_wp);
+	}
 	if (!args_has(args, 'd')) {
 		if (src_w != dst_w) {
-			window_set_active_pane(src_w, dst_wp, 1);
-			window_set_active_pane(dst_w, src_wp, 1);
+			cmd_swap_pane_set_active(src_w, dst_wp, src_wp);
+			cmd_swap_pane_set_active(dst_w, src_wp, dst_wp);
 		} else {
 			tmp_wp = dst_wp;
 			window_set_active_pane(src_w, tmp_wp, 1);
 		}
-	} else {
+	} else if (src_w != dst_w) {
 		if (src_w->active == src_wp)
-			window_set_active_pane(src_w, dst_wp, 1);
+			cmd_swap_pane_set_active(src_w, dst_wp, src_wp);
 		if (dst_w->active == dst_wp)
-			window_set_active_pane(dst_w, src_wp, 1);
+			cmd_swap_pane_set_active(dst_w, src_wp, dst_wp);
 	}
 	if (src_w != dst_w) {
-		window_pane_stack_remove(&src_w->last_panes, src_wp);
-		window_pane_stack_remove(&dst_w->last_panes, dst_wp);
+		if (src_w->modal_last == src_wp)
+			src_w->modal_last = NULL;
+		if (dst_w->modal_last == dst_wp)
+			dst_w->modal_last = NULL;
 		colour_palette_from_option(&src_wp->palette, src_wp->options);
 		colour_palette_from_option(&dst_wp->palette, dst_wp->options);
 		layout_fix_panes(src_w, NULL);

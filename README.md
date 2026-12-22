@@ -369,11 +369,8 @@ Meta with `P`, `X`, `^` and `_` as bytes there. The bundled ConPTY, the default,
 none of these, on Windows 10 too.
 
 Windows 11 22H2's own console host (10.0.22621) is between the two: it drops
-NUL (C-Space), holds an Escape typed on its own until more input comes, and
-writes nothing more once a program has started, so with the system ConPTY a
-program that writes nothing keeps the shell's window name (automatic-rename
-looks again only when a pane writes, as on Unix, and a command runs under
-`cmd.exe /c`). Both it and Windows 10's console host give a program reading
+NUL (C-Space) and holds an Escape typed on its own until more input comes.
+Both it and Windows 10's console host give a program reading
 the console a C-z that starts a read as a read of no bytes; tmux's client takes
 that as C-z, so a C-z typed in a console window reaches tmux (C-b C-z is
 `suspend-client`) rather than ending the client.
@@ -394,7 +391,7 @@ that as C-z, so a C-z typed in a console window reaches tmux (C-b C-z is
 | Format | Unix | Windows |
 |---|---|---|
 | `#{pane_current_path}` | The foreground process's directory. | The same, read from the foreground process (64-bit or 32-bit). PowerShell, MSYS and Cygwin programs keep their own directory, so for them the pane's last OSC 9;9 or OSC 7 report is used (else the start directory): panes get a `PROMPT_COMMAND` that reports for bash, and `PROMPT=$e]9;9;$P$e\$P$G` for cmd.exe, unless already set; PowerShell needs the prompt hook below. An OSC 7 report naming another computer (a shell over ssh) is ignored, and a UNC path is taken without checking it, so a report never makes tmux wait for the network. |
-| `#{pane_current_command}`, automatic names | The foreground process group. | The newest process in the pane's Job Object, without `.exe`. |
+| `#{pane_current_command}`, automatic names | The foreground process group. | The newest process in the pane's Job Object, without `.exe`. Automatic names are also looked at again when a program starts or ends in the pane, since a command runs under `cmd.exe /c` rather than replacing the shell. |
 | `#{pane_pid}`, `#{pid}` | Unix process IDs. | Windows process IDs. |
 
 A Microsoft Store-packaged PowerShell started through `cmd.exe` can leave the

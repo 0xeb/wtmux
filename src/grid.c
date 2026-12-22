@@ -1,4 +1,4 @@
-/* $OpenBSD: grid.c,v 1.178 2026/12/10 11:51:43 nicm Exp $ */
+/* $OpenBSD: grid.c,v 1.182 2026/12/21 11:49:50 nicm Exp $ */
 
 /*
  * Copyright (c) 2008 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -201,6 +201,17 @@ grid_compact_line(struct grid_line *gl)
 	struct grid_cell_entry	*gce;
 	struct grid_extd_entry	*gee;
 	u_int			 px, idx;
+
+	if (gl->cellalloc > gl->cellsize) {
+		if (gl->cellsize == 0) {
+			free(gl->celldata);
+			gl->celldata = NULL;
+		} else {
+			gl->celldata = xreallocarray(gl->celldata,
+			    gl->cellsize, sizeof *gl->celldata);
+		}
+		gl->cellalloc = gl->cellsize;
+	}
 
 	if (gl->extdsize == 0)
 		return;
@@ -425,7 +436,7 @@ grid_free_line(struct grid *gd, u_int py)
 	    grid_line_cache_used < nitems(grid_line_cache)) {
 		n = grid_line_cache_used++;
 		grid_line_cache[n].data = gl->celldata;
-		grid_line_cache[n].size = gl->cellsize;
+		grid_line_cache[n].size = gl->cellalloc;
 	} else
 		free(gl->celldata);
 
@@ -560,6 +571,10 @@ grid_remove_history(struct grid *gd, u_int ny)
 		grid_free_line(gd, start + yy);
 	memset(&gd->linedata[start], 0, ny * sizeof *gd->linedata);
 	gd->hsize -= ny;
+	if (gd->hscrolled > ny)
+		gd->hscrolled -= ny;
+	else
+		gd->hscrolled = 0;
 }
 
 /*
@@ -660,7 +675,7 @@ grid_allocate_cells(struct grid *gd, u_int py, u_int sx)
 	if (sx > USHRT_MAX)
 		sx = USHRT_MAX;
 
-	allocated = gl->cellsize;
+	allocated = gl->cellalloc;
 	if (gl->celldata == NULL && grid_line_cache_used != 0) {
 		n = --grid_line_cache_used;
 		gl->celldata = grid_line_cache[n].data;
@@ -669,7 +684,9 @@ grid_allocate_cells(struct grid *gd, u_int py, u_int sx)
 	if (sx > allocated) {
 		gl->celldata = xreallocarray(gl->celldata, sx,
 		    sizeof *gl->celldata);
+		allocated = sx;
 	}
+	gl->cellalloc = allocated;
 	gl->cellsize = sx;
 }
 
@@ -1260,7 +1277,7 @@ grid_string_cells_add_hyperlink(char *buf, size_t len, const char *id,
 {
 	char	*tmp;
 
-	if (strlen(uri) + strlen(id) + 17 >= len)
+	if (strlen(buf) + strlen(uri) + strlen(id) + 17 >= len)
 		return (0);
 
 	if (flags & GRID_STRING_ESCAPE_SEQUENCES)
@@ -1406,7 +1423,7 @@ grid_string_cells(struct grid *gd, u_int px, u_int py, u_int nx,
 	struct grid_cell	 gc;
 	static struct grid_cell	 lastgc1;
 	const char		*data;
-	char			*buf, code[8192];
+	char			*buf, code[16384];
 	size_t			 len, off, size, codelen;
 	u_int			 xx, end;
 	int			 has_link = 0;
@@ -1472,7 +1489,30 @@ grid_string_cells(struct grid *gd, u_int px, u_int py, u_int nx,
 		off += size;
 	}
 
+	if ((flags & GRID_STRING_EMPTY_CELLS) &&
+	    (~flags & GRID_STRING_TRIM_SPACES) &&
+	    end < px + nx) {
+		if (lastgc != NULL && (flags & GRID_STRING_WITH_SEQUENCES)) {
+			memcpy(&gc, &grid_default_cell, sizeof gc);
+			grid_string_cells_code(*lastgc, &gc, code, sizeof code,
+			    flags, s, &has_link);
+			memcpy(*lastgc, &gc, sizeof **lastgc);
+			codelen = strlen(code);
+		} else
+			codelen = 0;
+		size = px + nx - (end > px ? end : px);
+		while (len < off + codelen + size + 1) {
+			buf = xreallocarray(buf, 2, len);
+			len *= 2;
+		}
+		memcpy(buf + off, code, codelen);
+		off += codelen;
+		memset(buf + off, ' ', size);
+		off += size;
+	}
+
 	if (has_link) {
+		*code = '\0';
 		grid_string_cells_add_hyperlink(code, sizeof code, "", "",
 		    flags);
 		if (lastgc != NULL)
@@ -1530,6 +1570,7 @@ grid_duplicate_lines(struct grid *dst, u_int dy, struct grid *src, u_int sy,
 			    srcl->cellsize * sizeof *dstl->celldata);
 		} else
 			dstl->celldata = NULL;
+		dstl->cellalloc = srcl->cellsize;
 		if (srcl->extdsize != 0) {
 			dstl->extdsize = srcl->extdsize;
 			dstl->extdalloc = srcl->extdsize;

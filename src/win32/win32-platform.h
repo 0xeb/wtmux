@@ -935,6 +935,10 @@ win32_pipe_pane_spawn(const char *, const char *, char *, pid_t *);
 struct win32_pty *win32_pty_spawn(const char *cmd, const char *cwd, char *env,
     int cols, int rows, u_int codepage, pid_t *pid);
 u_int	win32_pane_codepage(const char *);
+int win32_pty_tree_start(void);
+size_t win32_pty_tree_take(uintptr_t **);
+uintptr_t win32_pty_tree_key(struct win32_pty *);
+void win32_watch_pane_trees(void);
 int win32_pty_resize(struct win32_pty *pty, int cols, int rows);
 void win32_pty_close(struct win32_pty *pty);
 int win32_pty_get_fd(struct win32_pty *pty);

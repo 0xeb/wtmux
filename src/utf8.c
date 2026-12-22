@@ -1,4 +1,4 @@
-/* $OpenBSD: utf8.c,v 1.86 2026/12/10 12:13:43 nicm Exp $ */
+/* $OpenBSD: utf8.c,v 1.91 2026/12/21 08:06:01 nicm Exp $ */
 
 /*
  * Copyright (c) 2008 Nicholas Marriott <nicholas.marriott@gmail.com>
@@ -36,7 +36,7 @@ struct utf8_width_item {
 };
 
 static int
-utf8_width_cache_cmp(struct utf8_width_item *uw1, struct utf8_width_item *uw2)
+utf8_width_cmp(struct utf8_width_item *uw1, struct utf8_width_item *uw2)
 {
 	if (uw1->wc < uw2->wc)
 		return (-1);
@@ -44,13 +44,17 @@ utf8_width_cache_cmp(struct utf8_width_item *uw1, struct utf8_width_item *uw2)
 		return (1);
 	return (0);
 }
-RB_HEAD(utf8_width_cache, utf8_width_item);
-RB_GENERATE_STATIC(utf8_width_cache, utf8_width_item, entry,
-    utf8_width_cache_cmp);
-static struct utf8_width_cache utf8_width_cache =
-    RB_INITIALIZER(utf8_width_cache);
+RB_HEAD(utf8_width_tree, utf8_width_item);
+RB_GENERATE_STATIC(utf8_width_tree, utf8_width_item, entry, utf8_width_cmp);
+static struct utf8_width_tree utf8_width_tree = RB_INITIALIZER(utf8_width_tree);
+
+static struct {
+	u_int	key;
+	u_char	width;
+} utf8_width_cache[256];
 
 static int utf8_ambiguous_wide;
+static int utf8_cluster_width = UNICODE_CLUSTER_SEPARATE;
 
 static struct utf8_width_item utf8_default_width_cache[] = {
 	{ .wc = 0x0270A, .width = 2 },
@@ -287,7 +291,7 @@ utf8_find_in_width_cache(int wc)
 	struct utf8_width_item	uw;
 
 	uw.wc = wc;
-	return RB_FIND(utf8_width_cache, &utf8_width_cache, &uw);
+	return RB_FIND(utf8_width_tree, &utf8_width_tree, &uw);
 }
 
 /* Add to width cache. */
@@ -303,12 +307,12 @@ utf8_insert_width_cache(int wc, u_int width)
 	uw->width = width;
 	uw->allocated = 1;
 
-	old = RB_INSERT(utf8_width_cache, &utf8_width_cache, uw);
+	old = RB_INSERT(utf8_width_tree, &utf8_width_tree, uw);
 	if (old != NULL) {
-		RB_REMOVE(utf8_width_cache, &utf8_width_cache, old);
+		RB_REMOVE(utf8_width_tree, &utf8_width_tree, old);
 		if (old->allocated)
 			free(old);
-		RB_INSERT(utf8_width_cache, &utf8_width_cache, uw);
+		RB_INSERT(utf8_width_tree, &utf8_width_tree, uw);
 	}
 }
 
@@ -416,27 +420,30 @@ void
 utf8_update_width_cache(void)
 {
 	struct utf8_width_item		*uw, *uw1;
+	struct options			*oo = global_options;
 	struct options_entry		*o;
 	struct options_array_item	*a;
 	u_int				 i;
 
-	RB_FOREACH_SAFE (uw, utf8_width_cache, &utf8_width_cache, uw1) {
-		RB_REMOVE(utf8_width_cache, &utf8_width_cache, uw);
+	memset(utf8_width_cache, 0, sizeof utf8_width_cache);
+	RB_FOREACH_SAFE (uw, utf8_width_tree, &utf8_width_tree, uw1) {
+		RB_REMOVE(utf8_width_tree, &utf8_width_tree, uw);
 		if (uw->allocated)
 			free(uw);
 	}
 
-	if (options_get_number(global_options, "ambiguous-width") == 2)
+	if (options_get_number(oo, "ambiguous-width") == 2)
 		utf8_ambiguous_wide = 1;
 	else
 		utf8_ambiguous_wide = 0;
+	utf8_cluster_width = options_get_number(oo, "unicode-cluster-width");
 
 	for (i = 0; i < nitems(utf8_default_width_cache); i++) {
-		RB_INSERT(utf8_width_cache, &utf8_width_cache,
+		RB_INSERT(utf8_width_tree, &utf8_width_tree,
 		    &utf8_default_width_cache[i]);
 	}
 
-	o = options_get(global_options, "codepoint-widths");
+	o = options_get(oo, "codepoint-widths");
 	a = options_array_first(o);
 	while (a != NULL) {
 		utf8_add_to_width_cache(options_array_item_value(a)->string);
@@ -769,6 +776,13 @@ utf8_ambiguous_is_wide(void)
 	return (utf8_ambiguous_wide);
 }
 
+/* Get the unicode-cluster-width option. */
+int
+utf8_get_cluster_width(void)
+{
+	return (utf8_cluster_width);
+}
+
 /* Compare a codepoint with a range. */
 static int
 utf8_range_cmp(const void *key, const void *value)
@@ -857,40 +871,43 @@ utf8_towc(const struct utf8_data *ud, int *wc)
 	return (UTF8_DONE);
 }
 
+/* Read one codepoint from a cell. */
+enum utf8_state
+utf8_next_codepoint(const struct utf8_data *ud, u_int *offset, int *wc)
+{
+	struct utf8_data	tmp;
+	u_char			ch;
+
+	if (*offset >= ud->size)
+		return (UTF8_ERROR);
+	ch = ud->data[*offset];
+	if (ch < 0x80) {
+		*wc = ch;
+		(*offset)++;
+		return (UTF8_DONE);
+	}
+	if (utf8_open(&tmp, ch) != UTF8_MORE)
+		return (UTF8_ERROR);
+	if (tmp.size > ud->size - *offset)
+		return (UTF8_ERROR);
+	memcpy(tmp.data, ud->data + *offset, tmp.size);
+	tmp.have = tmp.size;
+	if (utf8_towc(&tmp, wc) != UTF8_DONE)
+		return (UTF8_ERROR);
+	*offset += tmp.size;
+	return (UTF8_DONE);
+}
+
 /* Check for a Unicode whitespace character. */
 int
 utf8_has_whitespace(const struct utf8_data *ud)
 {
-	struct utf8_data tmp;
-	int		 wc;
-	u_int		 offset = 0, size;
-	u_char		 ch;
+	u_int	offset = 0;
+	int	wc;
 
 	while (offset < ud->size) {
-		ch = ud->data[offset];
-		if (ch < 0x80) {
-			wc = ch;
-			size = 1;
-		} else {
-			if (ch >= 0xc2 && ch <= 0xdf)
-				size = 2;
-			else if (ch >= 0xe0 && ch <= 0xef)
-				size = 3;
-			else if (ch >= 0xf0 && ch <= 0xf4)
-				size = 4;
-			else
-				return (0);
-			if (size > ud->size - offset)
-				return (0);
-
-			memset(&tmp, 0, sizeof tmp);
-			memcpy(tmp.data, ud->data + offset, size);
-			tmp.size = tmp.have = size;
-			if (utf8_towc(&tmp, &wc) != UTF8_DONE)
-				return (0);
-		}
-		offset += size;
-
+		if (utf8_next_codepoint(ud, &offset, &wc) != UTF8_DONE)
+			return (0);
 		switch (wc) {
 		case 0x0009:
 		case 0x000A:
@@ -983,6 +1000,7 @@ utf8_open(struct utf8_data *ud, u_char ch)
 enum utf8_state
 utf8_append(struct utf8_data *ud, u_char ch)
 {
+	u_int	key, n;
 	int	width;
 
 	if (ud->have >= ud->size)
@@ -997,15 +1015,39 @@ utf8_append(struct utf8_data *ud, u_char ch)
 	if (ud->have != ud->size)
 		return (UTF8_MORE);
 
-	if (!utf8_no_width) {
-		if (ud->width == 0xff)
-			return (UTF8_ERROR);
+	if (utf8_no_width)
+		return (UTF8_DONE);
+	if (ud->width == 0xff)
+		return (UTF8_ERROR);
+
+	memcpy(&key, ud->data, sizeof key);
+	n = ((key * 2654435761U) >> 24) & 0xff;
+	if (utf8_width_cache[n].key == key)
+		ud->width = utf8_width_cache[n].width;
+	else {
 		if (utf8_width(ud, &width) != UTF8_DONE)
 			return (UTF8_ERROR);
 		ud->width = width;
+		utf8_width_cache[n].key = key;
+		utf8_width_cache[n].width = width;
 	}
 
 	return (UTF8_DONE);
+}
+
+/* Read one multibyte character from a string. */
+enum utf8_state
+utf8_read(struct utf8_data *ud, const char **s)
+{
+	const char	*cp = *s;
+	enum utf8_state	 more;
+
+	more = utf8_open(ud, *cp);
+	while (more == UTF8_MORE && *++cp != '\0')
+		more = utf8_append(ud, *cp);
+	if (more == UTF8_DONE)
+		*s = cp + 1;
+	return (more);
 }
 
 /*
@@ -1083,18 +1125,10 @@ int
 utf8_isvalid(const char *s)
 {
 	struct utf8_data ud;
-	const char	*end;
-	enum utf8_state	 more;
 
-	end = s + strlen(s);
-	while (s < end) {
-		if ((more = utf8_open(&ud, *s)) == UTF8_MORE) {
-			while (++s < end && more == UTF8_MORE)
-				more = utf8_append(&ud, *s);
-			if (more == UTF8_DONE)
-				continue;
-			return (0);
-		}
+	while (*s != '\0') {
+		if (utf8_read(&ud, &s) == UTF8_DONE)
+			continue;
 		if (*s != '\t' && *s != '\n' && (*s < 0x20 || *s > 0x7e))
 			return (0);
 		s++;
@@ -1112,23 +1146,18 @@ utf8_sanitize(const char *src)
 {
 	char		*dst = NULL;
 	size_t		 n = 0;
-	enum utf8_state	 more;
 	struct utf8_data ud;
-	u_int		 i;
+	u_int		 i, w;
 
 	while (*src != '\0') {
 		dst = xreallocarray(dst, n + 1, sizeof *dst);
-		if ((more = utf8_open(&ud, *src)) == UTF8_MORE) {
-			while (*++src != '\0' && more == UTF8_MORE)
-				more = utf8_append(&ud, *src);
-			if (more == UTF8_DONE) {
-				dst = xreallocarray(dst, n + ud.width,
-				    sizeof *dst);
-				for (i = 0; i < ud.width; i++)
-					dst[n++] = '_';
-				continue;
-			}
-			src -= ud.have;
+		if (utf8_read(&ud, &src) == UTF8_DONE) {
+			w = ud.width;
+			if (w > 1)
+				dst = xreallocarray(dst, n + w, sizeof *dst);
+			for (i = 0; i < w; i++)
+				dst[n++] = '_';
+			continue;
 		}
 		if (*src > 0x1f && *src < 0x7f)
 			dst[n++] = *src;
@@ -1156,12 +1185,31 @@ utf8_strlen(const struct utf8_data *s)
 size_t
 utf8_cellwidth(const struct utf8_data *s, ssize_t n, u_int *width)
 {
+	struct utf8_data	cell;
+	ssize_t			i;
+
 	if (n == 0 || s->size == 0) {
 		*width = 0;
 		return (0);
 	}
 	*width = s->width;
-	return (1);
+	if (n == 1 || !utf8_starts_cluster(s))
+		return (1);
+
+	memcpy(&cell, s, sizeof cell);
+	for (i = 1; i != n && s[i].size != 0; i++) {
+		if (cell.size + s[i].size > sizeof cell.data)
+			break;
+		if (!utf8_join(&cell, &s[i], width)) {
+			if (s[i].width != 0 || utf8_is_vs(&s[i]))
+				break;
+		}
+		memcpy(cell.data + cell.size, s[i].data, s[i].size);
+		cell.size += s[i].size;
+		cell.have = cell.size;
+		cell.width = *width;
+	}
+	return (i);
 }
 
 /* Get UTF-8 string width. */
@@ -1189,18 +1237,12 @@ utf8_fromcstr(const char *src)
 {
 	struct utf8_data	*dst;
 	size_t			 n = 0;
-	enum utf8_state		 more;
 
 	dst = xreallocarray(NULL, strlen(src) + 1, sizeof *dst);
 	while (*src != '\0') {
-		if ((more = utf8_open(&dst[n], *src)) == UTF8_MORE) {
-			while (*++src != '\0' && more == UTF8_MORE)
-				more = utf8_append(&dst[n], *src);
-			if (more == UTF8_DONE) {
-				n++;
-				continue;
-			}
-			src -= dst[n].have;
+		if (utf8_read(&dst[n], &src) == UTF8_DONE) {
+			n++;
+			continue;
 		}
 		utf8_set(&dst[n], *src);
 		n++;
@@ -1233,18 +1275,13 @@ utf8_cstrwidth(const char *s)
 {
 	struct utf8_data	tmp;
 	u_int			width;
-	enum utf8_state		more;
 
 	width = 0;
 	while (*s != '\0') {
-		if ((more = utf8_open(&tmp, *s)) == UTF8_MORE) {
-			while (*++s != '\0' && more == UTF8_MORE)
-				more = utf8_append(&tmp, *s);
-			if (more == UTF8_DONE) {
-				width += tmp.width;
-				continue;
-			}
-			s -= tmp.have;
+		if (utf8_read(&tmp, &s) == UTF8_DONE) {
+			s = utf8_join_cluster(&tmp, s);
+			width += tmp.width;
+			continue;
 		}
 		if (*s > 0x1f && *s != 0x7f)
 			width++;

@@ -218,12 +218,28 @@ struct tmux_pty {
 	HANDLE process, job, input, output, reader, writer, reaper;
 	SRWLOCK console_lock;
 	DWORD pid;
+	ULONG_PTR tree_key;
 	CRITICAL_SECTION lock;
 	CONDITION_VARIABLE condition;
 	struct byte_queue in, out;
 	int closing, eof, input_eof, aborted;
 	DWORD read_error, write_error;
 };
+static HANDLE pty_tree_port;
+static volatile LONG pty_tree_next;
+
+void
+tmux_win32_pty_set_tree_port(HANDLE port)
+{
+	pty_tree_port = port;
+}
+
+uintptr_t
+tmux_win32_pty_tree_key(struct tmux_pty *pty)
+{
+	return (pty == NULL ? 0 : (uintptr_t)pty->tree_key);
+}
+
 static size_t
 queue_put(struct byte_queue *q, const unsigned char *data, size_t length)
 {
@@ -734,6 +750,16 @@ pty_spawn_impl(struct tmux_pty **out, const struct tmux_pty_options *o,
 	        JobObjectExtendedLimitInformation, &limits, sizeof limits)) {
 		tmux_win32_error(error, GetLastError(), "process tree job");
 		goto fail;
+	}
+	if (pty_tree_port != NULL) {
+		JOBOBJECT_ASSOCIATE_COMPLETION_PORT port;
+		pty->tree_key = (ULONG_PTR)InterlockedIncrement(&pty_tree_next);
+		port.CompletionKey = (PVOID)pty->tree_key;
+		port.CompletionPort = pty_tree_port;
+		if (!SetInformationJobObject(pty->job,
+		        JobObjectAssociateCompletionPortInformation, &port,
+		        sizeof port))
+			pty->tree_key = 0;
 	}
 	startup.StartupInfo.cb = sizeof startup;
 	if (!CreateProcessW(application, command, NULL, NULL,

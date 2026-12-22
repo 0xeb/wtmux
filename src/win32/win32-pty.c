@@ -30,6 +30,116 @@ struct win32_pty {
 	volatile LONG closing;
 	int onlcr, pipes;
 };
+
+static struct {
+	HANDLE		 port;
+	SOCKET		 sock, peer;
+	SRWLOCK		 lock;
+	uintptr_t	*keys;
+	size_t		 nkeys, size;
+	volatile LONG	 pending;
+	int		 state;
+} tree = { NULL, INVALID_SOCKET, INVALID_SOCKET, SRWLOCK_INIT };
+
+static DWORD WINAPI
+tree_thread(LPVOID arg)
+{
+	DWORD		 message;
+	ULONG_PTR	 key;
+	LPOVERLAPPED	 overlapped;
+	uintptr_t	*keys;
+	size_t		 i;
+
+	(void)arg;
+	for (;;) {
+		if (!GetQueuedCompletionStatus(tree.port, &message, &key,
+		        &overlapped, INFINITE))
+			break;
+		if (message != JOB_OBJECT_MSG_NEW_PROCESS &&
+		    message != JOB_OBJECT_MSG_EXIT_PROCESS &&
+		    message != JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS)
+			continue;
+		AcquireSRWLockExclusive(&tree.lock);
+		for (i = 0; i < tree.nkeys && tree.keys[i] != key; i++)
+			;
+		if (i == tree.nkeys) {
+			if (tree.nkeys == tree.size) {
+				keys = realloc(tree.keys,
+				    (tree.size + 16) * sizeof *tree.keys);
+				if (keys != NULL) {
+					tree.keys = keys;
+					tree.size += 16;
+				}
+			}
+			if (tree.nkeys < tree.size)
+				tree.keys[tree.nkeys++] = key;
+		}
+		ReleaseSRWLockExclusive(&tree.lock);
+		if (InterlockedExchange(&tree.pending, 1) == 0)
+			send(tree.peer, "", 1, 0);
+	}
+	return (0);
+}
+
+int
+win32_pty_tree_start(void)
+{
+	int	pair[2];
+	u_long	nonblocking = 1;
+	HANDLE	thread;
+
+	if (tree.state != 0)
+		return (tree.state == 1 ? (int)tree.sock : -1);
+	tree.state = -1;
+	tree.port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+	if (tree.port == NULL)
+		return (-1);
+	if (win32_socketpair(AF_INET, SOCK_STREAM, 0, pair) != 0) {
+		CloseHandle(tree.port);
+		tree.port = NULL;
+		return (-1);
+	}
+	tree.sock = (SOCKET)pair[0];
+	tree.peer = (SOCKET)pair[1];
+	ioctlsocket(tree.sock, FIONBIO, &nonblocking);
+	thread = CreateThread(NULL, 0, tree_thread, NULL, 0, NULL);
+	if (thread == NULL) {
+		closesocket(tree.sock);
+		closesocket(tree.peer);
+		CloseHandle(tree.port);
+		tree.port = NULL;
+		tree.sock = tree.peer = INVALID_SOCKET;
+		return (-1);
+	}
+	CloseHandle(thread);
+	tmux_win32_pty_set_tree_port(tree.port);
+	tree.state = 1;
+	return ((int)tree.sock);
+}
+
+size_t
+win32_pty_tree_take(uintptr_t **keys)
+{
+	char	buffer[64];
+	size_t	n;
+
+	InterlockedExchange(&tree.pending, 0);
+	while (recv(tree.sock, buffer, sizeof buffer, 0) > 0)
+		;
+	AcquireSRWLockExclusive(&tree.lock);
+	*keys = tree.keys;
+	n = tree.nkeys;
+	tree.keys = NULL;
+	tree.nkeys = tree.size = 0;
+	ReleaseSRWLockExclusive(&tree.lock);
+	return (n);
+}
+
+uintptr_t
+win32_pty_tree_key(struct win32_pty *pty)
+{
+	return (pty == NULL ? 0 : tmux_win32_pty_tree_key(pty->backend));
+}
 static size_t
 pty_onlcr(const unsigned char *in, size_t length, unsigned char *out,
     size_t *out_length)

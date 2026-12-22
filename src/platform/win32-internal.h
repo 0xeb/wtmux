@@ -32,6 +32,8 @@ void tmux_win32_pty_end_input(struct tmux_pty *);
 HANDLE tmux_win32_pty_process(struct tmux_pty *);
 int tmux_win32_pty_key_records(struct tmux_pty *);
 uint64_t tmux_win32_pty_foreground(struct tmux_pty *);
+void tmux_win32_pty_set_tree_port(HANDLE);
+uintptr_t tmux_win32_pty_tree_key(struct tmux_pty *);
 char *tmux_win32_process_cwd(uint64_t);
 const char *tmux_win32_conpty_provider(void);
 ptrdiff_t tmux_win32_pty_read_wait(struct tmux_pty *, void *, size_t);
